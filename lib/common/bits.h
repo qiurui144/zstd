@@ -40,6 +40,13 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros32(U32 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
+#elif defined(__riscv) && defined(__riscv_zbb)
+    /* Zbb ctzw: single-cycle trailing-zero count on 32-bit operand.
+     * Available on RVA23-compliant cores (e.g. SpacemiT K3 X100). */
+    {   unsigned long r;
+        __asm__ volatile("ctzw %0, %1" : "=r"(r) : "r"((unsigned long)(val)));
+        return (unsigned)r;
+    }
 #elif defined(__GNUC__) && (__GNUC__ >= 4)
     return (unsigned)__builtin_ctz(val);
 #elif defined(__ICCARM__)
@@ -81,6 +88,15 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros32(U32 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
+#elif defined(__riscv) && defined(__riscv_zbb)
+    /* Zbb clzw: single-cycle leading-zero count on 32-bit operand.
+     * Used in ZSTD_highbit32() which is the hot path for entropy coding
+     * (FSE tableLog / HUF tree construction).
+     * Available on RVA23-compliant cores (e.g. SpacemiT K3 X100). */
+    {   unsigned long r;
+        __asm__ volatile("clzw %0, %1" : "=r"(r) : "r"((unsigned long)(val)));
+        return (unsigned)r;
+    }
 #elif defined(__GNUC__) && (__GNUC__ >= 4)
     return (unsigned)__builtin_clz(val);
 #elif defined(__ICCARM__)
@@ -105,6 +121,12 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros64(U64 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
+#elif defined(__riscv) && defined(__riscv_zbb) && defined(__riscv_xlen) && (__riscv_xlen == 64)
+    /* Zbb ctz (64-bit): single-cycle on RVA23 (e.g. SpacemiT K3 X100). */
+    {   unsigned long r;
+        __asm__ volatile("ctz %0, %1" : "=r"(r) : "r"((unsigned long)(val)));
+        return (unsigned)r;
+    }
 #elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__)
     return (unsigned)__builtin_ctzll(val);
 #elif defined(__ICCARM__)
@@ -137,6 +159,12 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros64(U64 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
+#elif defined(__riscv) && defined(__riscv_zbb) && defined(__riscv_xlen) && (__riscv_xlen == 64)
+    /* Zbb clz (64-bit): single-cycle on RVA23 (e.g. SpacemiT K3 X100). */
+    {   unsigned long r;
+        __asm__ volatile("clz %0, %1" : "=r"(r) : "r"((unsigned long)(val)));
+        return (unsigned)r;
+    }
 #elif defined(__GNUC__) && (__GNUC__ >= 4)
     return (unsigned)(__builtin_clzll(val));
 #elif defined(__ICCARM__)
@@ -175,6 +203,32 @@ MEM_STATIC unsigned ZSTD_highbit32(U32 val)   /* compress, dictBuilder, decodeCo
 {
     assert(val != 0);
     return 31 - ZSTD_countLeadingZeros32(val);
+}
+
+/* ZSTD_popcount32() : population count (number of set bits) in a 32-bit value.
+ * On RISC-V with Zbb, the cpop instruction is single-cycle and is used directly.
+ * cpop is part of the RVA23 mandatory profile (Zbb extension).
+ * Useful in HUF weight counting (HUF_buildCTable) and FSE normalization.
+ */
+MEM_STATIC unsigned ZSTD_popcount32(U32 val)
+{
+#if defined(__riscv) && defined(__riscv_zbb)
+    /* Zbb cpop: single-cycle popcount on RVA23 (e.g. SpacemiT K3 X100).
+     * Eliminates the branch-heavy __builtin_popcount expansion emitted
+     * by older GCC versions without -march=..._zbb. */
+    {   unsigned long r;
+        __asm__ volatile("cpop %0, %1" : "=r"(r) : "r"((unsigned long)(val)));
+        return (unsigned)r;
+    }
+#elif defined(__GNUC__) || defined(__clang__)
+    return (unsigned)__builtin_popcount(val);
+#else
+    /* Software fallback (Hamming weight / SWAR popcount). */
+    val = val - ((val >> 1) & 0x55555555U);
+    val = (val & 0x33333333U) + ((val >> 2) & 0x33333333U);
+    val = (val + (val >> 4)) & 0x0F0F0F0FU;
+    return (unsigned)((val * 0x01010101U) >> 24);
+#endif
 }
 
 /* ZSTD_rotateRight_*():
